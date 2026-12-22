@@ -1,4 +1,4 @@
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 import httpx
 import pytest
@@ -28,11 +28,18 @@ def prepare(api: FakeApi, account: str, currency: str = "NGN") -> Payout:
 
 
 def processing(api: FakeApi, currency: str) -> Payout:
-    prepare(api, "0123456789", currency)
+    prepare(api, "0123450004", currency)
     assert sender.send_due(10) == 1
     payout = only_payout()
     assert payout.status == "processing"
     return payout
+
+
+def fail(payout: Payout, provider: str, code: str) -> None:
+    with transaction() as conn:
+        stored = repository.lock(conn, payout.id)
+        reference = repository.last_attempt(conn, payout.id)["reference"]
+        apply.failed(conn, stored, provider, reference, code)
 
 
 def make_due() -> None:
@@ -102,17 +109,17 @@ def test_a_stanline_bank_that_is_offline_is_tried_again(
     api: FakeApi, currency: str
 ) -> None:
     payout = processing(api, currency)
-    apply.failed(payout.id, "91")
+    fail(payout, "stanline", "91")
     retried = only_payout()
     assert retried.status == "pending"
-    assert retried.failure_reason == "The bank was not reachable."
+    assert retried.failure_code == "91"
     assert retried.next_check_at is not None
-    assert retried.next_check_at > datetime.now(timezone.utc)
+    assert retried.next_check_at > datetime.now(UTC)
 
 
 def test_a_stanline_refusal_that_cannot_be_retried_stays_failed(api: FakeApi) -> None:
     payout = processing(api, "GHS")
-    apply.failed(payout.id, "14")
+    fail(payout, "stanline", "14")
     failed = only_payout()
     assert failed.status == "failed"
     assert failed.failure_reason == "The account number does not exist."
@@ -120,7 +127,7 @@ def test_a_stanline_refusal_that_cannot_be_retried_stays_failed(api: FakeApi) ->
 
 def test_a_kudabridge_bank_that_is_offline_is_still_tried_again(api: FakeApi) -> None:
     payout = processing(api, "NGN")
-    apply.failed(payout.id, "bank_offline")
+    fail(payout, "kudabridge", "bank_offline")
     retried = only_payout()
     assert retried.status == "pending"
     assert retried.next_check_at is not None
@@ -130,7 +137,7 @@ def test_a_stanline_retry_stops_at_the_maximum_attempts(api: FakeApi) -> None:
     payout = processing(api, "GHS")
     with transaction() as conn:
         conn.execute("UPDATE payouts SET attempts = 3 WHERE id = %s", (payout.id,))
-    apply.failed(payout.id, "91")
+    fail(payout, "stanline", "91")
     assert only_payout().status == "failed"
 
 

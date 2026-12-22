@@ -26,6 +26,16 @@ def apply_transfer(conn: Conn, provider: str, transfer: Transfer) -> Payout | No
         log.warning("news about an unknown transfer", extra={"reference": transfer.reference})
         return None
     payout = repository.lock(conn, attempt["payout_id"])
+    if attempt["number"] < payout.attempts:
+        log.info(
+            "news about an older attempt",
+            extra={
+                "reference": transfer.reference,
+                "payout": payout.id,
+                "attempt": attempt["number"],
+            },
+        )
+        return payout
     match transfer.state:
         case TransferState.ACCEPTED:
             return _accepted(conn, payout, provider, transfer)

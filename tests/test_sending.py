@@ -1,3 +1,5 @@
+from dataclasses import replace
+
 import httpx
 import pytest
 from fastapi.testclient import TestClient
@@ -7,7 +9,10 @@ from haulway_payouts.batches import builder
 from haulway_payouts.db.pool import many, must_one, transaction
 from haulway_payouts.dev.callbacks import call_due
 from haulway_payouts.payouts import checker, outbox, repository, sender
+from haulway_payouts.payouts.apply import apply_transfer
 from haulway_payouts.payouts.models import Payout
+from haulway_payouts.providers import registry
+from haulway_payouts.providers.base import TransferState
 from haulway_payouts.worker.loop import drain
 
 pytestmark = pytest.mark.usefixtures("banks")
@@ -72,6 +77,53 @@ def test_an_account_that_does_not_exist(http: TestClient, api: FakeApi) -> None:
     again = only_payout()
     assert (again.status, again.attempts) == ("paid", 2)
     assert set(api.claimed.values()) == {payout.id}
+
+
+def test_a_late_failure_for_an_old_attempt_is_ignored(http: TestClient, api: FakeApi) -> None:
+    payout = prepare(api, "0123450001")
+    drain(api)
+    call_due(http)
+    drain(api)
+    assert only_payout().status == "failed"
+
+    api.add_payee("mer_a", "0123456789")
+    answer = http.post(f"/payouts/{payout.id}/retry", json={"by": "usr_fin"})
+    assert answer.status_code == 202, answer.text
+    drain(api)
+    retried = only_payout()
+    assert (retried.status, retried.attempts) == ("processing", 2)
+    assert len(transfers()) == 2
+
+    with transaction() as conn:
+        attempts = repository.attempts(conn, payout.id)
+    first = next(row for row in attempts if row["status"] == "failed")
+    second = next(row for row in attempts if row is not first)
+
+    providers = registry.all_providers()
+    old = providers[first["provider"]].find(first["reference"])
+    assert old is not None
+    with transaction() as conn:
+        apply_transfer(
+            conn,
+            first["provider"],
+            replace(
+                old,
+                state=TransferState.FAILED,
+                error_code="ACCOUNT_NOT_FOUND",
+                error="The account number does not exist.",
+            ),
+        )
+    still = only_payout()
+    assert (still.status, still.attempts) == ("processing", 2)
+    assert len(transfers()) == 2
+
+    new = providers[second["provider"]].find(second["reference"])
+    assert new is not None
+    with transaction() as conn:
+        apply_transfer(conn, second["provider"], replace(new, state=TransferState.PAID))
+    paid = only_payout()
+    assert (paid.status, paid.attempts) == ("paid", 2)
+    assert len(transfers()) == 2
 
 
 def test_a_bank_that_is_offline_is_tried_three_times(http: TestClient, api: FakeApi) -> None:

@@ -7,6 +7,7 @@ from helpers import TUESDAY, FakeApi
 from haulway_payouts.batches import builder
 from haulway_payouts.core.clock import local_day
 from haulway_payouts.core.errors import Conflict
+from haulway_payouts.db.pool import many, transaction
 from haulway_payouts.dev.callbacks import call_due
 from haulway_payouts.providers.base import Statement, StatementRow
 from haulway_payouts.reconcile import importer
@@ -36,6 +37,27 @@ def test_lists_in_pages(http: TestClient, api: FakeApi) -> None:
             break
     assert len(seen) == len(set(seen)) == 7
     assert http.get("/payouts", params={"cursor": "nonsense"}).status_code == 400
+
+
+@pytest.mark.usefixtures("clean")
+def test_daily_report_includes_today(http: TestClient, api: FakeApi) -> None:
+    today = local_day("NGN")
+    days = [today - timedelta(days=n) for n in range(6, -1, -1)]
+    for n in range(7):
+        api.add_line(f"mer_{n}", 300_000)
+    builder.build(api, "NGN", today)
+    with transaction() as conn:
+        payouts = many(conn, "SELECT id FROM payouts WHERE currency = 'NGN' ORDER BY id")
+        assert len(payouts) == 7
+        for payout, day in zip(payouts, days):
+            conn.execute(
+                "UPDATE payouts SET status = 'paid', paid_at = %s WHERE id = %s",
+                (datetime(day.year, day.month, day.day, 12, tzinfo=UTC), payout["id"]),
+            )
+    entries = http.get("/reports/daily", params={"currency": "NGN", "days": 7}).json()["data"]
+    assert len(entries) == 7
+    assert [entry["day"] for entry in entries] == [day.isoformat() for day in days]
+    assert entries[-1]["count"] == 1
 
 
 def test_release_needs_an_account(http: TestClient, api: FakeApi) -> None:

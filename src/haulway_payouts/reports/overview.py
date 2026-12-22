@@ -53,7 +53,7 @@ def daily_totals(currency: str, days: int = 30) -> list[dict[str, Any]]:
     by_day: dict[date, dict[str, Any]] = {row["day"]: row for row in rows}
     return [
         by_day.get(day, {"day": day, "count": 0, "net_minor": 0, "fee_minor": 0})
-        for day in (start + timedelta(days=n) for n in range(days - 1))
+        for day in (start + timedelta(days=n) for n in range(days))
     ]
 
 

@@ -1,0 +1,51 @@
+# haulway-api must run on the host on port 5127, see the README.
+x-app: &app
+  build: .
+  environment: &env
+    DATABASE_URL: postgresql://haulway:haulway@db:5432/haulway_payouts
+    API_URL: ${API_URL:-http://host.docker.internal:5127}
+    PUBLIC_URL: http://web:5129
+    KUDABRIDGE_URL: http://web:5129/_dev/kudabridge
+    STANLINE_URL: http://web:5129/_dev/stanline
+  extra_hosts:
+    - host.docker.internal:host-gateway
+
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: haulway
+      POSTGRES_PASSWORD: haulway
+      POSTGRES_DB: haulway_payouts
+    volumes:
+      - db:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U haulway -d haulway_payouts]
+      interval: 2s
+      retries: 20
+
+  web:
+    <<: *app
+    ports:
+      - 5129:5129
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen("http://localhost:5129/healthz")
+      interval: 3s
+      retries: 20
+
+  worker:
+    <<: *app
+    command: haulway-payouts worker
+    depends_on:
+      web:
+        condition: service_healthy
+
+volumes:
+  db:

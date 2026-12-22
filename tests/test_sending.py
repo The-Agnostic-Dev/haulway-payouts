@@ -86,7 +86,7 @@ def test_a_late_failure_for_an_old_attempt_is_ignored(http: TestClient, api: Fak
     drain(api)
     assert only_payout().status == "failed"
 
-    api.add_payee("mer_a", "0123456789")
+    api.add_payee("mer_a", "0123450004")
     answer = http.post(f"/payouts/{payout.id}/retry", json={"by": "usr_fin"})
     assert answer.status_code == 202, answer.text
     drain(api)

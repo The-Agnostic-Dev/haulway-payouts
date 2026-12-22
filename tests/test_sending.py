@@ -210,6 +210,33 @@ def test_events_wait_while_the_api_is_down(api: FakeApi) -> None:
     assert api.statuses(payout.id)[:2] == ["pending", "processing"]
 
 
+def test_a_merchant_hold_after_batch_creation_blocks_sending(
+    http: TestClient, api: FakeApi
+) -> None:
+    payout = prepare(api, "0123456789")
+    answer = http.post(
+        "/holds/merchant/mer_a", json={"reason": "Fraud report", "by": "usr_risk"}
+    )
+    assert answer.status_code == 202, answer.text
+
+    sender.send(payout.id)
+    held = only_payout()
+    assert (held.status, held.attempts) == ("pending", 0)
+    assert transfers() == []
+
+    assert sender.send_due(10) == 0
+    still = only_payout()
+    assert (still.status, still.attempts) == ("pending", 0)
+    assert transfers() == []
+
+    answer = http.request("DELETE", "/holds/merchant/mer_a", json={"by": "usr_risk"})
+    assert answer.status_code == 200, answer.text
+    assert sender.send_due(10) == 1
+    paid = only_payout()
+    assert (paid.status, paid.attempts) == ("paid", 1)
+    assert len(transfers()) == 1
+
+
 def test_activity_names_the_person(http: TestClient, api: FakeApi) -> None:
     payout = prepare(api, "0123456789")
     http.post(f"/payouts/{payout.id}/hold", json={"reason": "Call first", "by": "usr_fin"})

@@ -22,6 +22,7 @@ REASONS: dict[tuple[str, str], Reason] = {
     ("stanline", "57"): Reason("The account cannot receive money.", False),
     ("stanline", "61"): Reason("The account has reached its limit for today.", True),
     ("stanline", "51"): Reason("Our transfer account needs a top-up.", True),
+    ("stanline", "91"): Reason("The bank was not reachable.", True),
 }
 
 

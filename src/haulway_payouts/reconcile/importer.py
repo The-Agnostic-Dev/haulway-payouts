@@ -1,11 +1,11 @@
-"""Brings in the bank statement of a day. Importing the same day again replaces it."""
+"""Brings in the bank statement of a day. Importing the same day again replaces it, keeping ignore decisions and their notes."""
 
 import logging
 from datetime import date
 
 from ..core.errors import Conflict
 from ..core.ids import new_id
-from ..db.pool import Row, must_one, transaction
+from ..db.pool import Row, many, must_one, transaction
 from ..providers import registry
 from ..providers.base import Statement
 from .matcher import match_statement
@@ -25,6 +25,17 @@ def save(provider: str, statement: Statement) -> Row:
             f"{statement.opening_minor} and {moved} is not {statement.closing_minor}"
         )
     with transaction() as conn:
+        ignored = many(
+            conn,
+            """SELECT reference, narration, note
+                 FROM statement_rows
+                WHERE statement_id IN (
+                        SELECT id FROM statements
+                         WHERE provider = %s AND currency = %s AND day = %s
+                      )
+                  AND status = 'ignored'""",
+            [provider, statement.currency, statement.day],
+        )
         conn.execute(
             "DELETE FROM statements WHERE provider = %s AND currency = %s AND day = %s",
             [provider, statement.currency, statement.day],
@@ -57,5 +68,14 @@ def save(provider: str, statement: Statement) -> Row:
                 ],
             )
         counts = match_statement(conn, saved["id"], provider)
+        for row in ignored:
+            conn.execute(
+                """UPDATE statement_rows
+                      SET status = 'ignored', note = %s
+                    WHERE statement_id = %s
+                      AND reference IS NOT DISTINCT FROM %s
+                      AND narration = %s""",
+                [row["note"], saved["id"], row["reference"], row["narration"]],
+            )
     log.info("statement imported", extra={"provider": provider, "day": statement.day, **counts})
     return saved

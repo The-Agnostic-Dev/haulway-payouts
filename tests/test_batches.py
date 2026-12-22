@@ -10,6 +10,10 @@ from haulway_payouts.payouts import repository
 from haulway_payouts.payouts.models import Payout
 from haulway_payouts.upstream.models import Holiday
 
+FRIDAY = date(2026, 11, 13)
+WEDNESDAY = date(2026, 11, 11)
+THURSDAY = date(2026, 11, 12)
+
 pytestmark = pytest.mark.usefixtures("clean")
 
 
@@ -112,3 +116,54 @@ def test_holidays_come_from_the_api(api: FakeApi) -> None:
     assert not calendar.pays_on("NGN", TUESDAY)
     assert calendar.pays_on("GHS", TUESDAY)
     assert not calendar.pays_on("GHS", date(2026, 11, 8))
+
+
+def test_weekly_merchant_waits_for_its_day(api: FakeApi) -> None:
+    api.add_payee("mer_weekly", payout_frequency="weekly")
+    api.add_line("mer_weekly", 300_000)
+    api.add_line("rid_daily", 90_000)
+    batch = builder.build(api, "NGN", TUESDAY)
+    assert batch["status"] == "ready"
+    assert set(payouts()) == {"rid_daily"}
+
+
+def test_weekly_merchant_gets_the_week_on_friday(api: FakeApi) -> None:
+    api.add_payee("mer_weekly", payout_frequency="weekly")
+    api.add_line("mer_weekly", 300_000, date(2026, 11, 9))
+    assert builder.build(api, "NGN", TUESDAY)["status"] == "done"
+    api.add_line("mer_weekly", 400_000, THURSDAY)
+    batch = builder.build(api, "NGN", FRIDAY)
+    assert batch["status"] == "ready"
+    found = payouts()
+    assert set(found) == {"mer_weekly"}
+    assert (found["mer_weekly"].gross_minor, found["mer_weekly"].fee_minor) == (700_000, 2_500)
+    assert found["mer_weekly"].net_minor == 697_500
+
+
+def test_weekly_merchant_is_paid_before_a_friday_holiday(api: FakeApi) -> None:
+    api.holidays = [Holiday(day=FRIDAY, name="Public holiday")]
+    calendar.refresh(api, 2026)
+    api.add_payee("mer_weekly", payout_frequency="weekly")
+    api.add_line("mer_weekly", 300_000, date(2026, 11, 9))
+    assert builder.build(api, "NGN", WEDNESDAY)["status"] == "done"
+    assert payouts() == {}
+    assert builder.build(api, "NGN", THURSDAY)["status"] == "ready"
+    assert set(payouts()) == {"mer_weekly"}
+
+
+def test_riders_stay_daily_when_marked_weekly(api: FakeApi) -> None:
+    api.add_payee("rid_daily", payout_frequency="weekly")
+    api.add_line("rid_daily", 90_000)
+    batch = builder.build(api, "NGN", TUESDAY)
+    assert batch["status"] == "ready"
+    assert set(payouts()) == {"rid_daily"}
+
+
+def test_changing_to_daily_is_used_by_the_next_build(api: FakeApi) -> None:
+    api.add_payee("mer_weekly", payout_frequency="weekly")
+    api.add_line("mer_weekly", 300_000)
+    assert builder.build(api, "NGN", TUESDAY)["status"] == "done"
+    assert payouts() == {}
+    api.add_payee("mer_weekly", payout_frequency="daily")
+    assert builder.build(api, "NGN", WEDNESDAY)["status"] == "ready"
+    assert set(payouts()) == {"mer_weekly"}

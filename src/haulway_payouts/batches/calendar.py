@@ -1,6 +1,6 @@
 from datetime import date, timedelta
 
-from ..core.clock import is_working_day
+from ..core.clock import is_working_day, previous_working_day
 from ..core.errors import UpstreamError
 from ..db.pool import transaction
 from ..upstream.client import Api
@@ -33,6 +33,14 @@ def holidays(currency: str) -> set[date]:
 
 def pays_on(currency: str, day: date) -> bool:
     return is_working_day(day, holidays(currency))
+
+
+def weekly_payout_day(currency: str, day: date) -> date:
+    friday = day - timedelta(days=day.weekday()) + timedelta(days=4)
+    off_days = holidays(currency)
+    if is_working_day(friday, off_days):
+        return friday
+    return previous_working_day(friday, off_days)
 
 
 def pays_for(payout_day: date) -> date:

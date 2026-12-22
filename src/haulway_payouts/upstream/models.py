@@ -4,6 +4,7 @@ from typing import Literal
 from pydantic import BaseModel
 
 PayeeType = Literal["merchant", "rider"]
+PayoutFrequency = Literal["daily", "weekly"]
 
 
 class SettlementLine(BaseModel):
@@ -32,6 +33,7 @@ class Payee(BaseModel):
     email: str | None = None
     city: str
     is_active: bool
+    payout_frequency: PayoutFrequency = "daily"
     bank_account: BankAccount | None = None
 
 

@@ -9,6 +9,7 @@ from haulway_payouts.upstream.models import (
     Claim,
     Holiday,
     Payee,
+    PayoutFrequency,
     SettlementLine,
 )
 
@@ -26,7 +27,13 @@ class FakeApi:
         self.holidays: list[Holiday] = []
         self.down = False
 
-    def add_payee(self, payee_id: str, account: str | None = "0123456789", **values: Any) -> None:
+    def add_payee(
+        self,
+        payee_id: str,
+        account: str | None = "0123456789",
+        payout_frequency: PayoutFrequency = "daily",
+        **values: Any,
+    ) -> None:
         bank = account and BankAccount(
             bank_code="058",
             bank_name="GTBank",
@@ -42,6 +49,7 @@ class FakeApi:
                 "name": payee_id,
                 "city": "lagos",
                 "is_active": True,
+                "payout_frequency": payout_frequency,
                 "bank_account": bank or None,
                 **values,
             }

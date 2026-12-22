@@ -7,6 +7,7 @@ halfway, the checker finds the attempt and asks the provider what became of it.
 import logging
 from datetime import timedelta
 
+from ..batches.holds import standing_hold
 from ..core.clock import local_day, utcnow
 from ..core.config import settings
 from ..core.ids import bank_reference
@@ -60,6 +61,10 @@ def _start(payout_id: str) -> tuple[Payout, TransferRequest, str] | None:
     with transaction() as conn:
         payout = repository.lock(conn, payout_id)
         if payout.status != states.PENDING:
+            return None
+        hold_reason = standing_hold(conn, payout.payee_type, payout.payee_id)
+        if hold_reason:
+            move(conn, payout, states.HELD, hold_reason=hold_reason)
             return None
         if not payout.has_account:
             move(conn, payout, states.HELD, hold_reason="No verified bank account")

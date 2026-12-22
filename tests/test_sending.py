@@ -6,7 +6,7 @@ from helpers import TUESDAY, FakeApi
 from haulway_payouts.batches import builder, holds
 from haulway_payouts.db.pool import many, must_one, transaction
 from haulway_payouts.dev.callbacks import call_due
-from haulway_payouts.payouts import checker, outbox, repository, sender
+from haulway_payouts.payouts import actions, checker, outbox, repository, sender
 from haulway_payouts.payouts.models import Payout
 from haulway_payouts.worker.loop import drain
 
@@ -169,8 +169,7 @@ def test_activity_names_the_person(http: TestClient, api: FakeApi) -> None:
 
 def test_a_hold_placed_after_the_batch_stops_the_payout(api: FakeApi) -> None:
     payout = prepare(api, "0123456789")
-    with transaction() as conn:
-        holds.put_on_hold(conn, payout.payee_type, payout.payee_id, "Fraud report", "usr_fin")
+    hold = holds.put_on_hold(payout.payee_type, payout.payee_id, "Fraud report", "usr_fin")
 
     sender.send_due(10)
     held = only_payout()
@@ -180,8 +179,8 @@ def test_a_hold_placed_after_the_batch_stops_the_payout(api: FakeApi) -> None:
         assert repository.attempts(conn, payout.id) == []
     assert transfers() == []
 
-    with transaction() as conn:
-        holds.lift(conn, payout.payee_type, payout.payee_id, "usr_fin")
+    holds.lift(hold["id"])
+    actions.release(payout.id, api, "usr_fin")
 
     sender.send_due(10)
     sent = only_payout()

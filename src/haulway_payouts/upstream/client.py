@@ -11,7 +11,7 @@ import httpx
 from ..core.config import Settings, settings
 from ..core.errors import Conflict, NotFound, UpstreamError
 from ..core.signing import service_headers
-from .models import CityCalendar, Claim, Payee, SettlementLine
+from .models import CityCalendar, Claim, Payee, PayoutFrequency, SettlementLine
 
 log = logging.getLogger(__name__)
 
@@ -20,6 +20,9 @@ class Api(Protocol):
     def open_lines(self, business_date: date, currency: str) -> Iterator[SettlementLine]: ...
     def claim(self, payout_id: str, line_ids: Sequence[str]) -> Claim: ...
     def payee(self, payee_type: str, payee_id: str, currency: str) -> Payee: ...
+    def set_payout_frequency(
+        self, payee_type: str, payee_id: str, currency: str, frequency: PayoutFrequency
+    ) -> Payee: ...
     def calendar(self, year: int) -> list[CityCalendar]: ...
     def send_event(self, body: dict[str, Any]) -> bool: ...
 
@@ -75,6 +78,17 @@ class HttpApi:
     def payee(self, payee_type: str, payee_id: str, currency: str) -> Payee:
         answer = self._request(
             "GET", f"/internal/payees/{payee_type}/{payee_id}", params={"currency": currency}
+        )
+        return Payee.model_validate(answer["data"])
+
+    def set_payout_frequency(
+        self, payee_type: str, payee_id: str, currency: str, frequency: PayoutFrequency
+    ) -> Payee:
+        answer = self._request(
+            "PATCH",
+            f"/internal/payees/{payee_type}/{payee_id}",
+            params={"currency": currency},
+            json={"payout_frequency": frequency},
         )
         return Payee.model_validate(answer["data"])
 

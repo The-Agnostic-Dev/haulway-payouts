@@ -25,6 +25,7 @@ class FakeApi:
         self.payees: dict[str, Payee] = {}
         self.events: list[dict[str, Any]] = []
         self.holidays: list[Holiday] = []
+        self.frequency_updates: list[tuple[str, str, str, PayoutFrequency]] = []
         self.down = False
 
     def add_payee(
@@ -100,6 +101,17 @@ class FakeApi:
         if payee_id not in self.payees:
             raise NotFound("That payee does not exist")
         return self.payees[payee_id]
+
+    def set_payout_frequency(
+        self, payee_type: str, payee_id: str, currency: str, frequency: PayoutFrequency
+    ) -> Payee:
+        self._check()
+        if payee_id not in self.payees:
+            raise NotFound("That payee does not exist")
+        payee = self.payees[payee_id].model_copy(update={"payout_frequency": frequency})
+        self.payees[payee_id] = payee
+        self.frequency_updates.append((payee_type, payee_id, currency, frequency))
+        return payee
 
     def calendar(self, year: int) -> list[CityCalendar]:
         self._check()

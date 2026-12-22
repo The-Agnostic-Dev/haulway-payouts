@@ -10,6 +10,7 @@ import logging
 from collections.abc import Sequence
 from datetime import date
 
+from ..core.config import settings
 from ..core.errors import Conflict, NotFound
 from ..core.ids import new_id
 from ..db.pool import Row, many, must_one, transaction
@@ -98,11 +99,19 @@ def _requeue_reversed(api: Api, batch: Row) -> set[tuple[str, str]]:
     kept = set()
     for row in rows:
         payout = Payout.of(row)
+        payee_key = (payout.payee_type, payout.payee_id)
+        if payout.attempts >= settings().max_attempts:
+            log.warning(
+                "reversed payout needs a person",
+                extra={"payout": payout.id, "attempts": payout.attempts},
+            )
+            kept.add(payee_key)
+            continue
         payee = _payee(api, payout.payee_type, payout.payee_id, payout.currency)
         account = payee.bank_account
         if not payee.is_active or account is None or not account.verified:
             continue
-        if (payout.payee_type, payout.payee_id) in kept:
+        if payee_key in kept:
             continue
         try:
             claim = api.claim(payout.id, row["line_ids"])
@@ -112,21 +121,22 @@ def _requeue_reversed(api: Api, batch: Row) -> set[tuple[str, str]]:
         if claim.total_minor != payout.gross_minor:
             raise RuntimeError(f"{payout.id}: the API counts {claim.total_minor}")
         with transaction() as conn:
+            hold = reason_to_hold(conn, payee, payout.currency, payout.net_minor)
             updated = repository.update(
                 conn,
                 payout.id,
                 batch_id=batch["id"],
                 business_date=batch["business_date"],
-                status=states.PENDING,
-                hold_reason=None,
+                status=states.HELD if hold else states.PENDING,
+                hold_reason=hold,
                 bank_code=account.bank_code,
                 bank_name=account.bank_name,
                 account_number=account.account_number,
                 account_name=account.account_name,
             )
-            repository.note(conn, payout.id, "system", "requeued", None)
+            repository.note(conn, payout.id, "system", "requeued", hold)
             events.record(conn, updated)
-        kept.add((payout.payee_type, payout.payee_id))
+        kept.add(payee_key)
     return kept
 
 

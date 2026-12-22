@@ -4,6 +4,7 @@ import pytest
 from helpers import TUESDAY, FakeApi
 
 from haulway_payouts.batches import builder, calendar, holds
+from haulway_payouts.core.config import settings
 from haulway_payouts.core.errors import UpstreamError
 from haulway_payouts.db.pool import many, transaction
 from haulway_payouts.payouts import repository
@@ -17,6 +18,13 @@ def payouts() -> dict[str, Payout]:
     with transaction() as conn:
         rows = many(conn, "SELECT * FROM payouts")
     return {row["payee_id"]: Payout.of(row) for row in rows}
+
+
+def mark_reversed(payout_id: str) -> None:
+    with transaction() as conn:
+        repository.update(conn, payout_id, status="processing")
+        repository.update(conn, payout_id, status="sent")
+        repository.update(conn, payout_id, status="reversed")
 
 
 def test_one_payout_per_payee(api: FakeApi) -> None:
@@ -88,10 +96,7 @@ def test_a_reversed_payout_goes_back_into_a_batch(api: FakeApi) -> None:
     api.add_line("mer_a", 300_000)
     first = builder.build(api, "NGN", TUESDAY)
     original = payouts()["mer_a"]
-    with transaction() as conn:
-        repository.update(conn, original.id, status="processing")
-        repository.update(conn, original.id, status="sent")
-        repository.update(conn, original.id, status="reversed")
+    mark_reversed(original.id)
 
     next_day = TUESDAY + timedelta(days=1)
     api.add_payee("mer_a", verified=False)
@@ -106,6 +111,69 @@ def test_a_reversed_payout_goes_back_into_a_batch(api: FakeApi) -> None:
     assert batch["status"] == "ready"
     assert (found.id, found.status, found.batch_id) == (original.id, "pending", batch["id"])
     assert found.business_date == later
+
+
+def test_a_reversed_payout_with_a_hold_comes_back_held(
+    api: FakeApi,
+) -> None:
+    api.add_line("mer_fraud", 300_000)
+    builder.build(api, "NGN", TUESDAY)
+    original = payouts()["mer_fraud"]
+    mark_reversed(original.id)
+    holds.put_on_hold("merchant", "mer_fraud", "Being looked at", "usr_1")
+
+    next_day = TUESDAY + timedelta(days=1)
+    batch = builder.build(api, "NGN", next_day)
+    found = payouts()["mer_fraud"]
+    assert batch["status"] == "ready"
+    assert (found.id, found.status, found.hold_reason, found.batch_id) == (
+        original.id,
+        "held",
+        "Being looked at",
+        batch["id"],
+    )
+
+
+def test_a_reversed_payout_over_the_review_limit_comes_back_held(
+    api: FakeApi,
+) -> None:
+    api.add_line("mer_big", 600_000_000)
+    builder.build(api, "NGN", TUESDAY)
+    original = payouts()["mer_big"]
+    assert original.status == "held"
+    mark_reversed(original.id)
+
+    next_day = TUESDAY + timedelta(days=1)
+    batch = builder.build(api, "NGN", next_day)
+    found = payouts()["mer_big"]
+    assert batch["status"] == "ready"
+    assert (found.id, found.status, found.hold_reason, found.batch_id) == (
+        original.id,
+        "held",
+        "Large amount, needs a second look",
+        batch["id"],
+    )
+
+
+def test_a_reversed_payout_that_reached_the_attempt_limit_waits_for_a_person(
+    api: FakeApi,
+) -> None:
+    api.add_line("mer_a", 300_000)
+    first = builder.build(api, "NGN", TUESDAY)
+    original = payouts()["mer_a"]
+    mark_reversed(original.id)
+    with transaction() as conn:
+        repository.update(conn, original.id, attempts=settings().max_attempts)
+
+    next_day = TUESDAY + timedelta(days=1)
+    batch = builder.build(api, "NGN", next_day)
+    found = payouts()["mer_a"]
+    assert batch["status"] == "done"
+    assert (found.id, found.status, found.batch_id) == (
+        original.id,
+        "reversed",
+        first["id"],
+    )
 
 
 def test_holds(api: FakeApi) -> None:

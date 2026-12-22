@@ -15,7 +15,7 @@ TRANSITIONS: dict[str, set[str]] = {
     SENT: {PAID, FAILED, PENDING, REVERSED},
     PAID: {REVERSED},
     FAILED: {PENDING},
-    REVERSED: {PENDING},
+    REVERSED: set(),
 }
 FINAL = {PAID, FAILED, REVERSED}
 

@@ -1,4 +1,4 @@
-"""Brings in the bank statement of a day. Importing the same day again replaces it, keeping ignore decisions and their notes."""
+"""Brings in a day's bank statement. Re-importing keeps ignore decisions and notes."""
 
 import logging
 from datetime import date
@@ -27,7 +27,7 @@ def save(provider: str, statement: Statement) -> Row:
     with transaction() as conn:
         ignored = many(
             conn,
-            """SELECT reference, narration, note
+            """SELECT reference, narration, amount_minor, note
                  FROM statement_rows
                 WHERE statement_id IN (
                         SELECT id FROM statements
@@ -72,10 +72,18 @@ def save(provider: str, statement: Statement) -> Row:
             conn.execute(
                 """UPDATE statement_rows
                       SET status = 'ignored', note = %s
-                    WHERE statement_id = %s
-                      AND reference IS NOT DISTINCT FROM %s
-                      AND narration = %s""",
-                [row["note"], saved["id"], row["reference"], row["narration"]],
+                    WHERE id = (
+                            SELECT id
+                              FROM statement_rows
+                             WHERE statement_id = %s
+                               AND reference IS NOT DISTINCT FROM %s
+                               AND narration = %s
+                               AND amount_minor = %s
+                               AND status IN ('unmatched', 'amount_differs')
+                             ORDER BY position
+                             LIMIT 1
+                          )""",
+                [row["note"], saved["id"], row["reference"], row["narration"], row["amount_minor"]],
             )
     log.info("statement imported", extra={"provider": provider, "day": statement.day, **counts})
     return saved

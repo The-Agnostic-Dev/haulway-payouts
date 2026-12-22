@@ -10,6 +10,7 @@ import logging
 from collections.abc import Sequence
 from datetime import date
 
+from ..core.config import settings
 from ..core.errors import Conflict, NotFound
 from ..core.ids import new_id
 from ..db.pool import Row, many, must_one, transaction
@@ -40,6 +41,7 @@ def build(api: Api, currency: str, payout_day: date) -> Row:
         return batch
 
     known = _claim_unfinished(api, batch["id"])
+    known |= _requeue_reversed(api, batch)
     lines = api.open_lines(pays_for(payout_day), currency)
     for draft in group(lines, currency):
         if (draft.payee_type, draft.payee_id) in known or not draft.worth_paying:
@@ -77,8 +79,69 @@ def _claim_unfinished(api: Api, batch_id: str) -> set[tuple[str, str]]:
     return kept
 
 
+def _requeue_reversed(api: Api, batch: Row) -> set[tuple[str, str]]:
+    """A reversed payout goes back into a batch once the payee's account is usable again."""
+    with transaction() as conn:
+        rows = many(
+            conn,
+            """SELECT p.*, array_agg(l.line_id ORDER BY l.line_id) AS line_ids
+                 FROM payouts p JOIN payout_lines l ON l.payout_id = p.id
+                WHERE p.status = %s AND p.currency = %s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM payouts q
+                       WHERE q.batch_id = %s
+                         AND q.payee_type = p.payee_type
+                         AND q.payee_id = p.payee_id)
+                GROUP BY p.id
+                ORDER BY p.id""",
+            [states.REVERSED, batch["currency"], batch["id"]],
+        )
+    kept = set()
+    for row in rows:
+        payout = Payout.of(row)
+        payee_key = (payout.payee_type, payout.payee_id)
+        if payout.attempts >= settings().max_attempts:
+            log.warning(
+                "reversed payout needs a person",
+                extra={"payout": payout.id, "attempts": payout.attempts},
+            )
+            kept.add(payee_key)
+            continue
+        payee = _payee(api, payout.payee_type, payout.payee_id, payout.currency)
+        account = payee.bank_account
+        if not payee.is_active or account is None or not account.verified:
+            continue
+        if payee_key in kept:
+            continue
+        try:
+            claim = api.claim(payout.id, row["line_ids"])
+        except Conflict:
+            log.warning("lines were taken", extra={"payout": payout.id})
+            continue
+        if claim.total_minor != payout.gross_minor:
+            raise RuntimeError(f"{payout.id}: the API counts {claim.total_minor}")
+        with transaction() as conn:
+            hold = reason_to_hold(conn, payee, payout.currency, payout.net_minor)
+            updated = repository.update(
+                conn,
+                payout.id,
+                batch_id=batch["id"],
+                business_date=batch["business_date"],
+                status=states.HELD if hold else states.PENDING,
+                hold_reason=hold,
+                bank_code=account.bank_code,
+                bank_name=account.bank_name,
+                account_number=account.account_number,
+                account_name=account.account_name,
+            )
+            repository.note(conn, payout.id, "system", "requeued", hold)
+            events.record(conn, updated)
+        kept.add(payee_key)
+    return kept
+
+
 def _save(api: Api, batch: Row, draft: Draft) -> Payout:
-    payee = _payee(api, draft)
+    payee = _payee(api, draft.payee_type, draft.payee_id, draft.currency)
     account = payee.bank_account
     with transaction() as conn:
         hold = reason_to_hold(conn, payee, draft.currency, draft.net_minor)
@@ -136,16 +199,16 @@ def _claim(api: Api, payout: Payout, line_ids: Sequence[str]) -> bool:
     return True
 
 
-def _payee(api: Api, draft: Draft) -> Payee:
+def _payee(api: Api, payee_type: str, payee_id: str, currency: str) -> Payee:
     try:
-        return api.payee(draft.payee_type, draft.payee_id, draft.currency)
+        return api.payee(payee_type, payee_id, currency)
     except NotFound:
         # Should not happen. Keep the money safe and let a person look.
         return Payee.model_validate(
             {
-                "type": draft.payee_type,
-                "id": draft.payee_id,
-                "name": f"Unknown {draft.payee_type}",
+                "type": payee_type,
+                "id": payee_id,
+                "name": f"Unknown {payee_type}",
                 "city": "",
                 "is_active": False,
             }

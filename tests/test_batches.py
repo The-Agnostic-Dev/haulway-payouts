@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, timedelta
 
 import pytest
 from helpers import TUESDAY, FakeApi
@@ -82,6 +82,30 @@ def test_lines_taken_by_someone_else(api: FakeApi, monkeypatch: pytest.MonkeyPat
     api.claimed[line] = "pyt_other"
     assert builder.build(api, "NGN", TUESDAY)["status"] == "done"
     assert payouts() == {}
+
+
+def test_a_reversed_payout_goes_back_into_a_batch(api: FakeApi) -> None:
+    api.add_line("mer_a", 300_000)
+    first = builder.build(api, "NGN", TUESDAY)
+    original = payouts()["mer_a"]
+    with transaction() as conn:
+        repository.update(conn, original.id, status="processing")
+        repository.update(conn, original.id, status="sent")
+        repository.update(conn, original.id, status="reversed")
+
+    next_day = TUESDAY + timedelta(days=1)
+    api.add_payee("mer_a", verified=False)
+    assert builder.build(api, "NGN", next_day)["status"] == "done"
+    stuck = payouts()["mer_a"]
+    assert (stuck.status, stuck.batch_id) == ("reversed", first["id"])
+
+    api.add_payee("mer_a", verified=True)
+    later = next_day + timedelta(days=1)
+    batch = builder.build(api, "NGN", later)
+    found = payouts()["mer_a"]
+    assert batch["status"] == "ready"
+    assert (found.id, found.status, found.batch_id) == (original.id, "pending", batch["id"])
+    assert found.business_date == later
 
 
 def test_holds(api: FakeApi) -> None:

@@ -184,7 +184,7 @@ def test_a_hold_placed_after_the_batch_stops_the_payout(api: FakeApi) -> None:
 
     sender.send_due(10)
     sent = only_payout()
-    assert (sent.status, sent.attempts) == ("processing", 1)
+    assert (sent.status, sent.attempts) == ("paid", 1)
     with transaction() as conn:
         assert len(repository.attempts(conn, payout.id)) == 1
     assert len(transfers()) == 1

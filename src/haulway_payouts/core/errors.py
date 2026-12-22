@@ -20,6 +20,10 @@ class Unauthorized(PayoutsError):
     status = 401
 
 
+class Forbidden(PayoutsError):
+    status = 403
+
+
 class UpstreamError(PayoutsError):
     """haulway-api did not answer as agreed."""
 

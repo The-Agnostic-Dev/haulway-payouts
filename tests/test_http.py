@@ -1,3 +1,5 @@
+import csv
+import io
 from datetime import UTC, date, datetime, timedelta
 
 import pytest
@@ -7,6 +9,7 @@ from helpers import TUESDAY, FakeApi
 from haulway_payouts.batches import builder
 from haulway_payouts.core.clock import local_day
 from haulway_payouts.core.errors import Conflict
+from haulway_payouts.core.money import to_major
 from haulway_payouts.db.pool import many, transaction
 from haulway_payouts.dev.callbacks import call_due
 from haulway_payouts.providers.base import Statement, StatementRow
@@ -153,3 +156,66 @@ def test_a_task_that_fails_is_tried_again(api: FakeApi) -> None:
     assert not any(t.startswith("batch") for t in scheduler.run_due(api, morning))
     api.down = False
     assert "batch:NGN" in scheduler.run_due(api, morning)
+
+
+def test_payouts_csv_download(http: TestClient, api: FakeApi) -> None:
+    api.add_payee("mer_a", "0123456789")
+    api.add_payee("mer_b", "9876543210")
+    api.add_line("mer_a", 300_000)
+    api.add_line("mer_b", 500_000)
+    builder.build(api, "NGN", TUESDAY)
+    with transaction() as conn:
+        payouts = many(
+            conn, "SELECT * FROM payouts WHERE currency = 'NGN' ORDER BY payee_name, id"
+        )
+    assert len(payouts) == 2
+    day = TUESDAY.isoformat()
+    response = http.get(
+        "/batches/payouts.csv",
+        params={"currency": "NGN", "day": day},
+        headers={"x-user-roles": "finance"},
+    )
+    assert response.status_code == 200, response.text
+    assert response.headers["content-disposition"] == (
+        f'attachment; filename="payouts_{day}_NGN.csv"'
+    )
+    rows = list(csv.DictReader(io.StringIO(response.text)))
+    by_payout = {row["Payout"]: row for row in rows}
+    assert len(rows) == len(payouts)
+    for payout in payouts:
+        row = by_payout[payout["id"]]
+        assert row["Account"] == payout["account_number"]
+        assert row["Gross"] == to_major(payout["gross_minor"])
+        assert row["Fee"] == to_major(payout["fee_minor"])
+        assert row["Net"] == to_major(payout["net_minor"])
+
+    missing = http.get(
+        "/batches/payouts.csv",
+        params={"currency": "NGN", "day": (TUESDAY - timedelta(days=1)).isoformat()},
+        headers={"x-user-roles": "finance"},
+    )
+    assert missing.status_code == 404
+    forbidden = http.get(
+        "/batches/payouts.csv",
+        params={"currency": "NGN", "day": day},
+        headers={"x-user-roles": "support"},
+    )
+    assert forbidden.status_code == 403
+
+
+def test_payouts_page_download_for_finance_only(http: TestClient) -> None:
+    day = local_day("NGN").isoformat()
+    page = http.get("/", headers={"x-user-roles": "finance"})
+    assert page.status_code == 200
+    assert f"<input type=date name=day value={day}>" in page.text
+    assert "<select name=currency>" in page.text
+    for currency in ("NGN", "GHS", "KES"):
+        assert f"<option value={currency}>{currency}</option>" in page.text
+    assert "<form method=get action=/batches/payouts.csv>" in page.text
+    assert "<button type=submit>Download CSV</button>" in page.text
+
+    hidden = http.get("/", headers={"x-user-roles": "support"})
+    assert hidden.status_code == 200
+    assert "name=day" not in hidden.text
+    assert "name=currency" not in hidden.text
+    assert "Download CSV" not in hidden.text

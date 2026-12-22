@@ -1,4 +1,5 @@
 from collections import defaultdict
+from datetime import date
 from typing import Any
 
 from ..core.errors import NotFound
@@ -28,7 +29,28 @@ def batch_summary(batch_id: str) -> dict[str, Any]:
 
 def batch_csv(batch_id: str) -> tuple[str, str]:
     batch, payouts = _load(batch_id)
-    text = to_csv(
+    return f"payouts-{batch['currency']}-{batch['business_date']}.csv", _csv(payouts)
+
+
+def payouts_csv(currency: str, day: date) -> tuple[str, str]:
+    with transaction() as conn:
+        batch = one(
+            conn,
+            "SELECT * FROM batches WHERE currency = %s AND business_date = %s",
+            [currency, day],
+        )
+        if batch is None:
+            raise NotFound("There is no batch for that day and currency")
+        payouts = many(
+            conn,
+            "SELECT * FROM payouts WHERE batch_id = %s ORDER BY payee_name, id",
+            [batch["id"]],
+        )
+    return f"payouts_{day}_{currency}.csv", _csv(payouts)
+
+
+def _csv(payouts: list[Row]) -> str:
+    return to_csv(
         ["Payout", "Payee", "Type", "Bank", "Account", "Gross", "Fee", "Net", "Status", "Reason"],
         (
             [
@@ -46,7 +68,6 @@ def batch_csv(batch_id: str) -> tuple[str, str]:
             for p in payouts
         ),
     )
-    return f"payouts-{batch['currency']}-{batch['business_date']}.csv", text
 
 
 def _load(batch_id: str) -> tuple[Row, list[Row]]:

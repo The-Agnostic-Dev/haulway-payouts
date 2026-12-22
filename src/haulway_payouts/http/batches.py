@@ -8,7 +8,7 @@ from ..batches import builder, calendar, holds
 from ..core.errors import Conflict
 from ..db.pool import many, transaction
 from ..reports import batch as report
-from .deps import ApiDep, require_service
+from .deps import ApiDep, require_finance, require_service
 
 router = APIRouter(dependencies=[Depends(require_service)])
 
@@ -49,6 +49,16 @@ def build(body: Build, api: ApiDep) -> dict[str, Any]:
         raise Conflict(f"{body.day} is not a working day for {body.currency}")
     batch = builder.build(api, body.currency, body.day)
     return {"data": report.batch_summary(batch["id"])}
+
+
+@router.get("/batches/payouts.csv", dependencies=[Depends(require_finance)])
+def download_payouts(currency: Currency, day: date) -> Response:
+    name, text = report.payouts_csv(currency, day)
+    return Response(
+        text,
+        media_type="text/csv; charset=utf-8",
+        headers={"content-disposition": f'attachment; filename="{name}"'},
+    )
 
 
 @router.get("/batches/{batch_id}")

@@ -39,6 +39,34 @@ def test_lists_in_pages(http: TestClient, api: FakeApi) -> None:
     assert http.get("/payouts", params={"cursor": "nonsense"}).status_code == 400
 
 
+def test_finds_a_batch_by_currency_and_day(http: TestClient, api: FakeApi) -> None:
+    next_day = TUESDAY + timedelta(days=1)
+    api.add_line("mer_ngn_tue", 300_000)
+    ngn_tuesday = builder.build(api, "NGN", TUESDAY)
+    api.add_line("mer_ngn_wed", 300_000)
+    ngn_next = builder.build(api, "NGN", next_day)
+    api.add_line("mer_ghs_tue", 300_000, currency="GHS")
+    ghs_tuesday = builder.build(api, "GHS", TUESDAY)
+
+    found = http.get(
+        "/batches", params={"currency": "NGN", "day": TUESDAY.isoformat()}
+    ).json()["data"]
+    assert len(found) == 1
+    assert found[0]["id"] == ngn_tuesday["id"]
+    assert found[0]["business_date"] == TUESDAY.isoformat()
+    assert found[0]["currency"] == "NGN"
+    assert ngn_next["id"] not in {batch["id"] for batch in found}
+    assert ghs_tuesday["id"] not in {batch["id"] for batch in found}
+
+    all_batches = http.get("/batches").json()["data"]
+    assert {batch["id"] for batch in all_batches} == {
+        ngn_tuesday["id"],
+        ngn_next["id"],
+        ghs_tuesday["id"],
+    }
+    assert http.get(f"/batches/{found[0]['id']}/payouts.csv").status_code == 200
+
+
 @pytest.mark.usefixtures("clean")
 def test_daily_report_includes_today(http: TestClient, api: FakeApi) -> None:
     today = local_day("NGN")

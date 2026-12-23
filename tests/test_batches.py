@@ -133,8 +133,8 @@ def test_weekly_shop_is_paid_in_the_friday_batch(
     api: FakeApi, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     weekly_shop(api, monkeypatch, "mer_a")
-    api.add_line("mer_a", 300_000, date(2026, 11, 9))
-    api.add_line("mer_a", 250_000, date(2026, 11, 11))
+    first = api.add_line("mer_a", 300_000, date(2026, 11, 9))
+    second = api.add_line("mer_a", 250_000, date(2026, 11, 11))
     api.add_line("mer_b", 100_000, date(2026, 11, 9))
     api.add_line("rid_b", 90_000, date(2026, 11, 9))
 
@@ -146,7 +146,8 @@ def test_weekly_shop_is_paid_in_the_friday_batch(
     assert found["mer_a"].gross_minor == 550_000
     assert found["mer_a"].business_date == FRIDAY
     assert set(found) == {"mer_a", "mer_b", "rid_b"}
-    assert len(api.claimed) == 3
+    assert len(api.claimed) == 4
+    assert api.claimed[first] == api.claimed[second] == found["mer_a"].id
 
 
 def test_weekly_shop_is_paid_on_the_last_working_day_before_a_holiday(

@@ -7,12 +7,12 @@ halfway, the checker finds the attempt and asks the provider what became of it.
 import logging
 from datetime import timedelta
 
+from ..batches.holds import standing_hold
 from ..core.clock import local_day, utcnow
 from ..core.config import settings
 from ..core.ids import bank_reference
 from ..db.pool import many, transaction
 from ..providers import registry
-from ..batches.holds import standing_hold
 from ..providers.base import ProviderUnavailable, TransferRefused, TransferRequest
 from . import apply, repository, states
 from .models import Payout

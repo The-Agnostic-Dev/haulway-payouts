@@ -17,7 +17,7 @@ from ..payouts import events, repository, states
 from ..payouts.models import Payout
 from ..upstream.client import Api
 from ..upstream.models import Payee
-from .calendar import pays_for
+from .calendar import holidays, pays_for, weekly_payout_day
 from .group import Draft, group
 from .holds import reason_to_hold
 
@@ -40,11 +40,15 @@ def build(api: Api, currency: str, payout_day: date) -> Row:
         return batch
 
     known = _claim_unfinished(api, batch["id"])
+    weekly = weekly_payout_day(payout_day, holidays(currency))
     lines = api.open_lines(pays_for(payout_day), currency)
     for draft in group(lines, currency):
         if (draft.payee_type, draft.payee_id) in known or not draft.worth_paying:
             continue
-        payout = _save(api, batch, draft)
+        payee = _payee(api, draft)
+        if payee.payout_schedule == "weekly" and payout_day != weekly:
+            continue
+        payout = _save(batch, draft, payee)
         _claim(api, payout, [line.id for line in draft.lines])
 
     with transaction() as conn:
@@ -77,8 +81,7 @@ def _claim_unfinished(api: Api, batch_id: str) -> set[tuple[str, str]]:
     return kept
 
 
-def _save(api: Api, batch: Row, draft: Draft) -> Payout:
-    payee = _payee(api, draft)
+def _save(batch: Row, draft: Draft, payee: Payee) -> Payout:
     account = payee.bank_account
     with transaction() as conn:
         hold = reason_to_hold(conn, payee, draft.currency, draft.net_minor)

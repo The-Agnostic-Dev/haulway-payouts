@@ -1,3 +1,4 @@
+from collections.abc import Set as AbstractSet
 from datetime import date, timedelta
 
 from ..core.clock import is_working_day
@@ -38,3 +39,10 @@ def pays_on(currency: str, day: date) -> bool:
 def pays_for(payout_day: date) -> date:
     """The last business date in a batch. On a Monday that is Sunday, so the weekend is in it."""
     return payout_day - timedelta(days=1)
+
+
+def weekly_payout_day(day: date, holidays: AbstractSet[date]) -> date:
+    friday = day + timedelta(days=(4 - day.weekday()) % 7)
+    while not is_working_day(friday, holidays):
+        friday -= timedelta(days=1)
+    return friday

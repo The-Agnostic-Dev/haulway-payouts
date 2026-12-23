@@ -68,7 +68,7 @@ def save(provider: str, statement: Statement) -> Row:
                 ],
             )
         counts = match_statement(conn, saved["id"], provider)
-        for row in ignored:
+        for kept in ignored:
             conn.execute(
                 """UPDATE statement_rows
                       SET status = 'ignored', note = %s
@@ -83,7 +83,13 @@ def save(provider: str, statement: Statement) -> Row:
                              ORDER BY position
                              LIMIT 1
                           )""",
-                [row["note"], saved["id"], row["reference"], row["narration"], row["amount_minor"]],
+                [
+                    kept["note"],
+                    saved["id"],
+                    kept["reference"],
+                    kept["narration"],
+                    kept["amount_minor"],
+                ],
             )
     log.info("statement imported", extra={"provider": provider, "day": statement.day, **counts})
     return saved

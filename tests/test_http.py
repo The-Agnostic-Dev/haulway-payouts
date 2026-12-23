@@ -48,9 +48,9 @@ def test_finds_a_batch_by_currency_and_day(http: TestClient, api: FakeApi) -> No
     api.add_line("mer_ghs_tue", 300_000, currency="GHS")
     ghs_tuesday = builder.build(api, "GHS", TUESDAY)
 
-    found = http.get(
-        "/batches", params={"currency": "NGN", "day": TUESDAY.isoformat()}
-    ).json()["data"]
+    found = http.get("/batches", params={"currency": "NGN", "day": TUESDAY.isoformat()}).json()[
+        "data"
+    ]
     assert len(found) == 1
     assert found[0]["id"] == ngn_tuesday["id"]
     assert found[0]["business_date"] == TUESDAY.isoformat()
@@ -77,7 +77,7 @@ def test_daily_report_includes_today(http: TestClient, api: FakeApi) -> None:
     with transaction() as conn:
         payouts = many(conn, "SELECT id FROM payouts WHERE currency = 'NGN' ORDER BY id")
         assert len(payouts) == 7
-        for payout, day in zip(payouts, days):
+        for payout, day in zip(payouts, days, strict=True):
             conn.execute(
                 "UPDATE payouts SET status = 'paid', paid_at = %s WHERE id = %s",
                 (datetime(day.year, day.month, day.day, 12, tzinfo=UTC), payout["id"]),

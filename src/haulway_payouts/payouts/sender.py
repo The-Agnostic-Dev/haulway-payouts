@@ -7,7 +7,7 @@ halfway, the checker finds the attempt and asks the provider what became of it.
 import logging
 from datetime import timedelta
 
-from .. import holds
+from ..batches import holds
 from ..core.clock import local_day, utcnow
 from ..core.config import settings
 from ..core.ids import bank_reference

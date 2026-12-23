@@ -8,7 +8,7 @@ Building has three steps that can each be repeated after a crash:
 
 import logging
 from collections.abc import Sequence
-from datetime import date
+from datetime import date, timedelta
 
 from ..core.errors import Conflict, NotFound
 from ..core.ids import new_id
@@ -17,7 +17,7 @@ from ..payouts import events, repository, states
 from ..payouts.models import Payout
 from ..upstream.client import Api
 from ..upstream.models import Payee
-from .calendar import pays_for
+from .calendar import holidays, pays_for, weekly_payout_day
 from .group import Draft, group
 from .holds import reason_to_hold
 
@@ -39,10 +39,31 @@ def build(api: Api, currency: str, payout_day: date) -> Row:
     if batch["status"] != "building":
         return batch
 
+    holiday_set = holidays(currency)
+    weekly_day = weekly_payout_day(payout_day, holiday_set)
+    previous_weekly_day = weekly_payout_day(payout_day - timedelta(days=7), holiday_set)
+
     known = _claim_unfinished(api, batch["id"])
     lines = api.open_lines(pays_for(payout_day), currency)
     for draft in group(lines, currency):
-        if (draft.payee_type, draft.payee_id) in known or not draft.worth_paying:
+        if (draft.payee_type, draft.payee_id) in known:
+            continue
+        if draft.payee_type == "merchant":
+            payee = _payee(api, draft)
+            if payee.payout_schedule == "weekly":
+                if payout_day != weekly_day:
+                    continue
+                draft = Draft(
+                    payee_type=draft.payee_type,
+                    payee_id=draft.payee_id,
+                    currency=draft.currency,
+                    lines=[
+                        line
+                        for line in draft.lines
+                        if line.business_date >= previous_weekly_day
+                    ],
+                )
+        if not draft.worth_paying:
             continue
         payout = _save(api, batch, draft)
         _claim(api, payout, [line.id for line in draft.lines])

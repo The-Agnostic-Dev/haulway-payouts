@@ -32,6 +32,7 @@ class Payee(BaseModel):
     email: str | None = None
     city: str
     is_active: bool
+    payout_schedule: Literal["daily", "weekly"] = "daily"
     bank_account: BankAccount | None = None
 
 

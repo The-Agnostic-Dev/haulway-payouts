@@ -112,3 +112,30 @@ def test_holidays_come_from_the_api(api: FakeApi) -> None:
     assert not calendar.pays_on("NGN", TUESDAY)
     assert calendar.pays_on("GHS", TUESDAY)
     assert not calendar.pays_on("GHS", date(2026, 11, 8))
+
+
+def test_a_weekly_shop_is_paid_on_friday(api: FakeApi) -> None:
+    api.add_payee("mer_week", payout_schedule="weekly")
+    api.add_line("mer_week", 1_000_000, date(2026, 11, 5))
+    for day in range(6, 13):
+        api.add_line("mer_week", 10_000, date(2026, 11, day))
+    api.add_line("mer_daily", 300_000, date(2026, 11, 11))
+    api.add_line("rid_b", 90_000, date(2026, 11, 11))
+
+    builder.build(api, "NGN", date(2026, 11, 12))
+    assert set(payouts()) == {"mer_daily", "rid_b"}
+
+    builder.build(api, "NGN", date(2026, 11, 13))
+    assert payouts()["mer_week"].gross_minor == 70_000
+
+
+def test_a_weekly_shop_is_paid_on_thursday_when_friday_is_a_holiday(api: FakeApi) -> None:
+    api.add_payee("mer_week", payout_schedule="weekly")
+    api.holidays = [Holiday(day=date(2026, 11, 13), name="Test day")]
+    calendar.refresh(api, 2026)
+    api.add_line("mer_week", 1_000_000, date(2026, 11, 5))
+    for day in range(6, 12):
+        api.add_line("mer_week", 10_000, date(2026, 11, day))
+
+    builder.build(api, "NGN", date(2026, 11, 12))
+    assert payouts()["mer_week"].gross_minor == 60_000

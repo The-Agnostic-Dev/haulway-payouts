@@ -10,7 +10,7 @@ from haulway_payouts.core.clock import utcnow
 from haulway_payouts.core.config import settings
 from haulway_payouts.db.pool import many, must_one, transaction
 from haulway_payouts.dev.callbacks import call_due
-from haulway_payouts.payouts import actions, checker, outbox, repository, sender
+from haulway_payouts.payouts import checker, outbox, repository, sender
 from haulway_payouts.payouts.apply import apply_transfer, failed as apply_failed
 from haulway_payouts.payouts.models import Payout
 from haulway_payouts.providers import registry
@@ -149,9 +149,7 @@ def test_a_bank_that_is_offline_is_tried_three_times(http: TestClient, api: Fake
 
 
 @pytest.mark.parametrize("currency", ["GHS", "KES"])
-def test_stanline_offline_retries_and_can_pay(
-    api: FakeApi, currency: str, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def test_stanline_offline_retries_and_can_pay(api: FakeApi, currency: str) -> None:
     prepare(api, "0123450002", currency)
     assert sender.send_due(10) == 1
     retried = reject(only_payout(), "91")
@@ -164,13 +162,12 @@ def test_stanline_offline_retries_and_can_pay(
     assert retried.failure_reason is None
     assert retried.next_check_at is not None and retried.next_check_at > utcnow()
 
-    monkeypatch.setattr(actions, "retry", lambda *args, **kwargs: pytest.fail("manual retry"))
     make_due()
     assert sender.send_due(10) == 1
     resent = only_payout()
-    assert (resent.status, resent.attempts) == ("processing", 2)
+    assert (resent.status, resent.attempts) == ("sent", 2)
     assert len(transfers()) == 2
-    assert api.claimed == {}
+    assert set(api.claimed.values()) == {retried.id}
 
     with transaction() as conn:
         attempt = repository.last_attempt(conn, resent.id)

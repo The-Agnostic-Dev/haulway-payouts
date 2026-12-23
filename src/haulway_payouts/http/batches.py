@@ -28,19 +28,16 @@ class NewHold(BaseModel):
 
 
 @router.get("/batches")
-def list_batches(
-    currency: Currency | None = None, day: date | None = None, limit: int = 30
-) -> dict[str, Any]:
+def list_batches(currency: Currency | None = None, limit: int = 30) -> dict[str, Any]:
     with transaction() as conn:
         rows = many(
             conn,
             """SELECT b.*, count(p.id)::int AS payouts,
                       COALESCE(sum(p.net_minor), 0)::bigint AS net_minor
                  FROM batches b LEFT JOIN payouts p ON p.batch_id = b.id
-                WHERE (%s::text IS NULL OR b.currency = %s)
-                  AND (%s::date IS NULL OR b.business_date = %s)
+                WHERE %s::text IS NULL OR b.currency = %s
                 GROUP BY b.id ORDER BY b.business_date DESC, b.currency LIMIT %s""",
-            [currency, currency, day, day, min(limit, 200)],
+            [currency, currency, min(limit, 200)],
         )
     return {"data": rows}
 

@@ -10,8 +10,8 @@ from haulway_payouts.core.clock import utcnow
 from haulway_payouts.core.config import settings
 from haulway_payouts.db.pool import many, must_one, transaction
 from haulway_payouts.dev.callbacks import call_due
-from haulway_payouts.payouts import checker, outbox, repository, sender
-from haulway_payouts.payouts.apply import apply_transfer, failed as apply_failed
+from haulway_payouts.payouts import apply, checker, outbox, repository, sender
+from haulway_payouts.payouts.apply import apply_transfer
 from haulway_payouts.payouts.models import Payout
 from haulway_payouts.providers import registry
 from haulway_payouts.providers.base import TransferState
@@ -46,7 +46,7 @@ def reject(payout: Payout, code: str, provider: str = "stanline") -> Payout:
     with transaction() as conn:
         attempt = repository.last_attempt(conn, payout.id)
         assert attempt is not None
-        return apply_failed(conn, payout, provider, attempt["reference"], code)
+        return apply.failed(conn, payout, provider, attempt["reference"], code)
 
 
 @pytest.mark.parametrize(
@@ -200,6 +200,9 @@ def test_stanline_offline_stops_at_the_attempt_limit(api: FakeApi, currency: str
 def test_stanline_offline_does_not_retry_naira(api: FakeApi) -> None:
     prepare(api, "0123450002")
     assert sender.send_due(10) == 1
+    payout = only_payout()
+    with transaction() as conn:
+        conn.execute("UPDATE payouts SET status = 'sent' WHERE id = %s", (payout.id,))
     result = reject(only_payout(), "91")
     assert result.status == "failed"
     assert result.failure_reason == "The bank was not reachable."

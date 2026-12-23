@@ -7,6 +7,7 @@ halfway, the checker finds the attempt and asks the provider what became of it.
 import logging
 from datetime import timedelta
 
+from .. import holds
 from ..core.clock import local_day, utcnow
 from ..core.config import settings
 from ..core.ids import bank_reference
@@ -27,6 +28,11 @@ def send_due(limit: int) -> int:
             """SELECT p.id FROM payouts p JOIN batches b ON b.id = p.batch_id
                 WHERE p.status = 'pending' AND b.status IN ('ready', 'sending')
                   AND (p.next_check_at IS NULL OR p.next_check_at <= now())
+                  AND NOT EXISTS (
+                      SELECT FROM payee_holds h
+                      WHERE h.payee_type = p.payee_type AND h.payee_id = p.payee_id
+                        AND h.lifted_at IS NULL
+                  )
                 ORDER BY p.created_at, p.id LIMIT %s""",
             [limit],
         )
@@ -60,6 +66,8 @@ def _start(payout_id: str) -> tuple[Payout, TransferRequest, str] | None:
     with transaction() as conn:
         payout = repository.lock(conn, payout_id)
         if payout.status != states.PENDING:
+            return None
+        if holds.standing_hold(conn, payout.payee_type, payout.payee_id):
             return None
         if not payout.has_account:
             move(conn, payout, states.HELD, hold_reason="No verified bank account")

@@ -12,6 +12,7 @@ from ..core.config import settings
 from ..core.ids import bank_reference
 from ..db.pool import many, transaction
 from ..providers import registry
+from ..batches.holds import standing_hold
 from ..providers.base import ProviderUnavailable, TransferRefused, TransferRequest
 from . import apply, repository, states
 from .models import Payout
@@ -60,6 +61,11 @@ def _start(payout_id: str) -> tuple[Payout, TransferRequest, str] | None:
     with transaction() as conn:
         payout = repository.lock(conn, payout_id)
         if payout.status != states.PENDING:
+            return None
+        hold = standing_hold(conn, payout.payee_type, payout.payee_id)
+        if hold is not None:
+            log.info("hold prevented the attempt", extra={"payout": payout.id, "reason": hold})
+            move(conn, payout, states.HELD, hold_reason=hold, detail=hold)
             return None
         if not payout.has_account:
             move(conn, payout, states.HELD, hold_reason="No verified bank account")

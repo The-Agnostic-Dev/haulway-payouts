@@ -1,3 +1,4 @@
+import logging
 from dataclasses import replace
 
 import httpx
@@ -5,7 +6,7 @@ import pytest
 from fastapi.testclient import TestClient
 from helpers import TUESDAY, FakeApi
 
-from haulway_payouts.batches import builder
+from haulway_payouts.batches import builder, holds
 from haulway_payouts.core.clock import utcnow
 from haulway_payouts.core.config import settings
 from haulway_payouts.db.pool import many, must_one, transaction
@@ -297,3 +298,36 @@ def test_activity_names_the_person(http: TestClient, api: FakeApi) -> None:
     with transaction() as conn:
         last = repository.activity(conn, payout.id)[-1]
     assert (last["actor"], last["action"], last["detail"]) == ("usr_fin", "held", "Call first")
+
+
+def test_a_hold_after_the_batch_stops_the_attempt(
+    http: TestClient, api: FakeApi, caplog: pytest.LogCaptureFixture
+) -> None:
+    payout = prepare(api, "0123456789")
+    with transaction() as conn:
+        holds.put_on_hold(payout.payee_type, payout.payee_id, "Fraud report", "usr_1")
+    with caplog.at_level(logging.INFO, logger="haulway_payouts.payouts.sender"):
+        drain(api)
+    held = only_payout()
+    assert (held.status, held.hold_reason) == ("held", "Fraud report")
+    with transaction() as conn:
+        assert repository.attempts(conn, payout.id) == []
+    assert any(
+        record.getMessage() == "hold prevented the attempt"
+        and record.__dict__.get("payout") == payout.id
+        and record.__dict__.get("reason") == "Fraud report"
+        for record in caplog.records
+    )
+
+    with transaction() as conn:
+        conn.execute(
+            "DELETE FROM payee_holds WHERE payee_type = %s AND payee_id = %s",
+            [payout.payee_type, payout.payee_id],
+        )
+    answer = http.post(f"/payouts/{payout.id}/release", json={"by": "usr_fin"})
+    assert answer.status_code == 202, answer.text
+    drain(api)
+    sent = only_payout()
+    assert sent.status != "held"
+    with transaction() as conn:
+        assert len(repository.attempts(conn, payout.id)) == 1

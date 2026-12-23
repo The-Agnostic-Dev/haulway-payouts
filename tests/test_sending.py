@@ -215,9 +215,16 @@ def test_a_merchant_hold_after_batch_creation_blocks_sending(
 ) -> None:
     payout = prepare(api, "0123456789")
     answer = http.post(
-        "/holds/merchant/mer_a", json={"reason": "Fraud report", "by": "usr_risk"}
+        "/holds",
+        json={
+            "payee_type": "merchant",
+            "payee_id": "mer_a",
+            "reason": "Fraud report",
+            "by": "usr_risk",
+        },
     )
-    assert answer.status_code == 202, answer.text
+    assert answer.status_code == 201, answer.text
+    hold_id = answer.json()["data"]["id"]
 
     sender.send(payout.id)
     held = only_payout()
@@ -229,7 +236,7 @@ def test_a_merchant_hold_after_batch_creation_blocks_sending(
     assert (still.status, still.attempts) == ("pending", 0)
     assert transfers() == []
 
-    answer = http.request("DELETE", "/holds/merchant/mer_a", json={"by": "usr_risk"})
+    answer = http.request("DELETE", f"/holds/{hold_id}", json={"by": "usr_risk"})
     assert answer.status_code == 200, answer.text
     assert sender.send_due(10) == 1
     paid = only_payout()

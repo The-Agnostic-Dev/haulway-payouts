@@ -7,13 +7,13 @@ halfway, the checker finds the attempt and asks the provider what became of it.
 import logging
 from datetime import timedelta
 
+from .. import holds
 from ..core.clock import local_day, utcnow
 from ..core.config import settings
 from ..core.ids import bank_reference
 from ..db.pool import many, transaction
 from ..providers import registry
 from ..providers.base import ProviderUnavailable, TransferRefused, TransferRequest
-from .. import holds
 from . import apply, repository, states
 from .models import Payout
 from .transition import move
@@ -31,7 +31,7 @@ def send_due(limit: int) -> int:
                   AND NOT EXISTS (
                       SELECT FROM payee_holds h
                       WHERE h.payee_type = p.payee_type AND h.payee_id = p.payee_id
-                        AND h.released_at IS NULL
+                        AND h.lifted_at IS NULL
                   )
                 ORDER BY p.created_at, p.id LIMIT %s""",
             [limit],

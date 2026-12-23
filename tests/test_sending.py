@@ -6,9 +6,11 @@ from fastapi.testclient import TestClient
 from helpers import TUESDAY, FakeApi
 
 from haulway_payouts.batches import builder
+from haulway_payouts.core.clock import utcnow
+from haulway_payouts.core.config import settings
 from haulway_payouts.db.pool import many, must_one, transaction
 from haulway_payouts.dev.callbacks import call_due
-from haulway_payouts.payouts import checker, outbox, repository, sender
+from haulway_payouts.payouts import apply, checker, outbox, repository, sender
 from haulway_payouts.payouts.apply import apply_transfer
 from haulway_payouts.payouts.models import Payout
 from haulway_payouts.providers import registry
@@ -38,6 +40,13 @@ def make_due() -> None:
 def transfers() -> list[dict[str, object]]:
     with transaction() as conn:
         return many(conn, "SELECT * FROM dev_transfers")
+
+
+def reject(payout: Payout, code: str, provider: str = "stanline") -> Payout:
+    with transaction() as conn:
+        attempt = repository.last_attempt(conn, payout.id)
+        assert attempt is not None
+        return apply.failed(conn, payout, provider, attempt["reference"], code)
 
 
 @pytest.mark.parametrize(
@@ -135,8 +144,79 @@ def test_a_bank_that_is_offline_is_tried_three_times(http: TestClient, api: Fake
         seen.append(only_payout().status)
         make_due()
     drain(api)
-    assert seen[-1] == "failed"
+    assert seen == ["pending", "pending", "failed"]
     assert only_payout().attempts == 3
+
+
+@pytest.mark.parametrize("currency", ["GHS", "KES"])
+def test_stanline_offline_retries_and_can_pay(api: FakeApi, currency: str) -> None:
+    prepare(api, "0123450002", currency)
+    assert sender.send_due(10) == 1
+    retried = reject(only_payout(), "91")
+    with transaction() as conn:
+        attempt = repository.last_attempt(conn, retried.id)
+    assert attempt is not None
+    assert (attempt["status"], attempt["error_code"]) == ("failed", "91")
+    assert retried.status == "pending"
+    assert retried.failure_code == "91"
+    assert retried.failure_reason is None
+    assert retried.next_check_at is not None and retried.next_check_at > utcnow()
+
+    make_due()
+    assert sender.send_due(10) == 1
+    resent = only_payout()
+    assert (resent.status, resent.attempts) == ("sent", 2)
+    assert len(transfers()) == 2
+    assert set(api.claimed.values()) == {retried.id}
+
+    with transaction() as conn:
+        attempt = repository.last_attempt(conn, resent.id)
+        assert attempt is not None
+        transfer = registry.get_provider("stanline").find(attempt["reference"])
+        assert transfer is not None
+        apply_transfer(conn, "stanline", replace(transfer, state=TransferState.PAID))
+    paid = only_payout()
+    assert (paid.status, paid.attempts) == ("paid", 2)
+
+
+@pytest.mark.parametrize("currency", ["GHS", "KES"])
+def test_stanline_offline_stops_at_the_attempt_limit(api: FakeApi, currency: str) -> None:
+    prepare(api, "0123450002", currency)
+    for number in range(1, settings().max_attempts + 1):
+        assert sender.send_due(10) == 1
+        current = only_payout()
+        assert current.attempts == number
+        result = reject(current, "91")
+        if number < settings().max_attempts:
+            assert result.status == "pending"
+            make_due()
+    assert result.status == "failed"
+    assert result.failure_code == "91"
+    assert result.failure_reason == "The bank was not reachable."
+    assert result.next_check_at is None
+    assert len(transfers()) == settings().max_attempts
+
+
+def test_stanline_offline_does_not_retry_naira(api: FakeApi) -> None:
+    prepare(api, "0123450002")
+    assert sender.send_due(10) == 1
+    payout = only_payout()
+    with transaction() as conn:
+        conn.execute("UPDATE payouts SET status = 'sent' WHERE id = %s", (payout.id,))
+    result = reject(only_payout(), "91")
+    assert result.status == "failed"
+    assert result.failure_reason == "The bank was not reachable."
+    assert result.next_check_at is None
+
+
+@pytest.mark.parametrize("currency", ["GHS", "KES"])
+def test_stanline_account_rejections_do_not_retry(api: FakeApi, currency: str) -> None:
+    prepare(api, "0123450001", currency)
+    assert sender.send_due(10) == 1
+    result = reject(only_payout(), "14")
+    assert result.status == "failed"
+    assert result.failure_reason == "The account number does not exist."
+    assert result.next_check_at is None
 
 
 def test_a_lost_answer_does_not_pay_twice(api: FakeApi) -> None:

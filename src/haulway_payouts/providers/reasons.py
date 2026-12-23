@@ -22,8 +22,12 @@ REASONS: dict[tuple[str, str], Reason] = {
     ("stanline", "57"): Reason("The account cannot receive money.", False),
     ("stanline", "61"): Reason("The account has reached its limit for today.", True),
     ("stanline", "51"): Reason("Our transfer account needs a top-up.", True),
+    ("stanline", "91"): Reason("The bank was not reachable.", False),
 }
 
 
-def explain(provider: str, code: str | None) -> Reason:
-    return REASONS.get((provider, code or ""), UNKNOWN)
+def explain(provider: str, code: str | None, currency: str | None = None) -> Reason:
+    reason = REASONS.get((provider, code or ""), UNKNOWN)
+    if provider == "stanline" and code == "91" and currency in ("GHS", "KES"):
+        return Reason(reason.text, True)
+    return reason

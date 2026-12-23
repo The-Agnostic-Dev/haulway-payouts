@@ -89,7 +89,7 @@ def failed(conn: Conn, payout: Payout, provider: str, reference: str, code: str 
     if payout.status not in (states.PROCESSING, states.SENT):
         return payout
     config = settings()
-    reason = explain(provider, code)
+    reason = explain(provider, code, payout.currency)
     repository.finish_attempt(conn, reference, "failed", error_code=code, error=reason.text)
     if reason.can_retry and payout.attempts < config.max_attempts:
         return move(
